@@ -1,0 +1,7 @@
+# build output
+.build/
+out/
+# never commit CIY's firmware: keep your stock dumps (and any other .hex/.bin) out of git
+*.hex
+*.bin
+*.ihx

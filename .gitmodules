@@ -1,0 +1,4 @@
+[submodule "smk"]
+	path = smk
+	url = https://github.com/karstx/smk
+	shallow = true

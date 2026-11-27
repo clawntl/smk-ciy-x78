@@ -1,0 +1,115 @@
+From 65ea8fc72eb7a2c3637eb245a2a0289c5324915c Mon Sep 17 00:00:00 2001
+From: OpenPeriph build <build@localhost>
+Date: Fri, 27 Nov 2026 15:06:57 +0000
+Subject: [PATCH 1/2] Const pointers into code space (SDCC 4.6 rejects
+ non-const ones under --Werror)
+
+SDCC 4.6 reports error 357, 'pointer to object in read-only code space should be pointer to
+const', for the flash reads in flash.c and the descriptor copies in usb.c. Make those
+pointers (and ep0_send / set_ep0_in_buffer, which only read their source) const. No change to
+the generated code with SDCC 4.5.
+---
+ src/sino51lib/flash.c |  4 ++--
+ src/smk/usb.c         | 18 +++++++++---------
+ 2 files changed, 11 insertions(+), 11 deletions(-)
+
+diff --git a/src/sino51lib/flash.c b/src/sino51lib/flash.c
+index c00a70b..b070ebc 100644
+--- a/src/sino51lib/flash.c
++++ b/src/sino51lib/flash.c
+@@ -19,7 +19,7 @@ void flash_read_into(flash_window_t window, uint16_t addr, __xdata uint8_t *dst,
+     {
+         FLASHCON = FLASHCON_FOR(window);
+         for (uint8_t i = 0; i < len; i++) {
+-            __code uint8_t *p = (__code uint8_t *)(addr + i);
++            const __code uint8_t *p = (const __code uint8_t *)(addr + i);
+             dst[i]            = *p;
+         }
+         FLASHCON = 0;
+@@ -34,7 +34,7 @@ bool flash_matches(flash_window_t window, uint16_t addr, const __xdata uint8_t *
+     {
+         FLASHCON = FLASHCON_FOR(window);
+         for (uint8_t i = 0; i < len; i++) {
+-            __code uint8_t *p = (__code uint8_t *)(addr + i);
++            const __code uint8_t *p = (const __code uint8_t *)(addr + i);
+             if (*p != src[i]) {
+                 same = false;
+                 break;
+diff --git a/src/smk/usb.c b/src/smk/usb.c
+index 4365630..8dee9fb 100644
+--- a/src/smk/usb.c
++++ b/src/smk/usb.c
+@@ -327,10 +327,10 @@ static void usb_ep0_in_irq(void);
+ 
+ static void ep0_stall(void);
+ static void ep0_ack(void);
+-static void ep0_send(uint8_t *src, uint16_t len, uint16_t max_len);
++static void ep0_send(const uint8_t *src, uint16_t len, uint16_t max_len);
+ static void ep0_send_next(void);
+ static void ep0_receive(ep0_out_target_t target, uint16_t len);
+-static void set_ep0_in_buffer(uint8_t *src, uint8_t len);
++static void set_ep0_in_buffer(const uint8_t *src, uint8_t len);
+ static void get_ep0_out_buffer(uint8_t *dest);
+ 
+ // request handlers
+@@ -368,7 +368,7 @@ uint8_t idle_time;
+ static ep0_stage_t      ep0_stage;
+ static ep0_out_target_t ep0_out_target;
+ static uint8_t          ep0_out_len;
+-static uint8_t         *ep0_in_src;
++static const uint8_t   *ep0_in_src;
+ static uint16_t         ep0_in_left;
+ static __bit            ep0_in_fills_wlength;
+ static __bit            ep0_in_done;
+@@ -669,7 +669,7 @@ static void ep0_ack(void)
+     SET_EP0_IN_RDY;
+ }
+ 
+-static void ep0_send(uint8_t *src, uint16_t len, uint16_t max_len)
++static void ep0_send(const uint8_t *src, uint16_t len, uint16_t max_len)
+ {
+     if (max_len == 0) {
+         ep0_ack();
+@@ -721,7 +721,7 @@ static void ep0_receive(ep0_out_target_t target, uint16_t len)
+     SET_EP0_OUT_RDY;
+ }
+ 
+-static void set_ep0_in_buffer(uint8_t *src, uint8_t len)
++static void set_ep0_in_buffer(const uint8_t *src, uint8_t len)
+ {
+     for (uint8_t i = 0; i < len; i++) {
+         EP0_IN_BUF[i] = src[i];
+@@ -1042,7 +1042,7 @@ static void usb_set_interface_handler(struct usb_req_setup *req)
+ 
+ static void usb_get_descriptor_handler(struct usb_req_setup *req)
+ {
+-    uint8_t *addr = NULL;
++    const uint8_t *addr = NULL;
+     uint16_t length;
+ 
+     __xdata uint8_t      *buf   = scratch;
+@@ -1053,7 +1053,7 @@ static void usb_get_descriptor_handler(struct usb_req_setup *req)
+ #define APPEND(addr, length)                          \
+     do {                                              \
+         for (uint16_t _i = 0; _i < (length); _i++) {  \
+-            buf[_i] = ((__code uint8_t *)(addr))[_i]; \
++            buf[_i] = ((const __code uint8_t *)(addr))[_i]; \
+         }                                             \
+         buf += (length);                              \
+     } while (0)
+@@ -1106,10 +1106,10 @@ static void usb_get_descriptor_handler(struct usb_req_setup *req)
+         uint8_t iface_index = req->wIndex;
+ 
+         if (iface_index == 0) {
+-            addr   = (uint8_t *)hid_report_desc_keyboard;
++            addr   = (const uint8_t *)hid_report_desc_keyboard;
+             length = sizeof(hid_report_desc_keyboard);
+         } else if (iface_index == 1) {
+-            addr   = (uint8_t *)hid_report_desc_extra;
++            addr   = (const uint8_t *)hid_report_desc_extra;
+             length = sizeof(hid_report_desc_extra);
+         } else {
+             ep0_stall();
+-- 
+2.43.0
+

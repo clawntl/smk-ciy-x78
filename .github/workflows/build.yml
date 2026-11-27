@@ -1,0 +1,28 @@
+name: Build
+
+# Builds the firmware on every push and pull request, with Arch Linux's SDCC (the same compiler
+# CachyOS has), and keeps the .hex as a download on the run's page.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed git sdcc meson ninja python
+      - name: Trust the checkout (it belongs to another user in the container)
+        run: git config --global --add safe.directory '*'
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Build
+        run: ./build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smk-ciy-x78
+          path: out/*.hex

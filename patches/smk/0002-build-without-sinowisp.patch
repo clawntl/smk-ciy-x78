@@ -1,0 +1,59 @@
+From 270841ab90b133c10f979d1ec939333967c0c749 Mon Sep 17 00:00:00 2001
+From: OpenPeriph build <build@localhost>
+Date: Fri, 27 Nov 2026 15:07:26 +0000
+Subject: [PATCH 2/2] Build without sinowisp installed (the flash targets are
+ skipped)
+
+Building a .hex doesn't need the flashing tool; only the *_flash run targets do. Make it
+optional like sinodude already is, so CI and people who flash some other way can build.
+---
+ meson.build | 26 ++++++++++++++++----------
+ 1 file changed, 16 insertions(+), 10 deletions(-)
+
+diff --git a/meson.build b/meson.build
+index 3a88ee2..9e4a32c 100644
+--- a/meson.build
++++ b/meson.build
+@@ -89,7 +89,10 @@ usb_string_defines = {
+ cc = find_program('sdcc', required : true)
+ sdar = find_program('sdar', required : true)
+ packihx = find_program('packihx', required : true)
+-sinowisp = find_program('sinowisp', required : true)
++sinowisp = find_program('sinowisp', required : false)
++if not sinowisp.found()
++    message('sinowisp not found: skipping the *_flash targets (ISP writes)')
++endif
+ 
+ # Only the *_full_flash targets need it -- writing the bootloader means ICP,
+ # because neither bootloader will write its own region -- so a tree without it
+@@ -481,15 +484,18 @@ foreach keyboard, board : keyboards
+             endif
+         endif
+ 
+-        flash_target_name = '@0@flash'.format(prefix)
+-        run_target(
+-            flash_target_name,
+-            # SMK's bootloader reboots on request on every board, including those whose stock one could not
+-            command : [sinowisp, 'write', '-d', keyboard, '--reboot', 'true', '--force', hex_smk.full_path()],  # TODO: try to remove the need for --force
+-            depends : hex_smk,
+-        )
+-
+-        message('target available: @0@, flash: @1@'.format(hex_smk_target_name, flash_target_name))
++        if sinowisp.found()
++            flash_target_name = '@0@flash'.format(prefix)
++            run_target(
++                flash_target_name,
++                # SMK's bootloader reboots on request on every board, including those whose stock one could not
++                command : [sinowisp, 'write', '-d', keyboard, '--reboot', 'true', '--force', hex_smk.full_path()],  # TODO: try to remove the need for --force
++                depends : hex_smk,
++            )
++            message('target available: @0@, flash: @1@'.format(hex_smk_target_name, flash_target_name))
++        else
++            message('target available: @0@'.format(hex_smk_target_name))
++        endif
+     endforeach
+ endforeach
+ 
+-- 
+2.43.0
+
