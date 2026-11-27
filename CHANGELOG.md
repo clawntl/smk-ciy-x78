@@ -5,6 +5,8 @@ version, and the section becomes the release notes on GitHub.
 
 ## Unreleased
 
+## v0.2.4 (2026-11-27)
+
 - **Fixed the solid-colour flicker.** It was a compiler bug: SDCC 4.6 (what Arch, CachyOS and CI
   build with) stored the blue part of the solid colour to the wrong memory, so the LEDs briefly
   got leftover values and the colour seemed to swap channels. The code now avoids that pattern.
