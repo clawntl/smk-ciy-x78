@@ -11,6 +11,7 @@ github.com/karstx/smk). They are ordinary `git format-patch` files.
 | 0004-via | VIA (protocol 12) for boards that set the `via` option: messages as feature report 8 on the second interface (no endpoint is free for QMK's raw HID interface), multi-packet EP0 OUT, GET_REPORT, a 4-layer keymap in xdata stored in the on-chip data flash, keys with modifiers, and VIA's bootloader command. See [docs/via.md](../../docs/via.md). |
 | 0005-ciy-x77-via | Turns VIA on for the X77/X78: backlight values on VIA's custom channel, board keycodes moved to `QK_KB`, and a colour (hue and saturation) for the solid effect. |
 | 0006-p3-only-on-change | Writes P3 (lock lights, which share the port with four backlight PWM outputs) only when a lock light changes, not on every pass of the main loop: the likely cause of a flicker towards white on the solid effect. |
+| 0007-usb-strings | USB manufacturer and product strings "CIY" and "X78", in place of SMK's defaults (the maintainer's e-mail address and "SMK Keyboard"). |
 
 To move to a newer SMK: update the submodule (`git -C smk fetch origin && git -C smk checkout <commit>`),
 run `./build.sh`, and if a patch no longer applies, fix it in `.build/smk` and regenerate it

@@ -5,6 +5,9 @@ version, and the section becomes the release notes on GitHub.
 
 ## Unreleased
 
+- The keyboard calls itself "CIY X78" over USB (it said "contact@carlossless.io SMK Keyboard",
+  SMK's defaults).
+
 ## v0.2.2 (2026-11-27)
 
 - Should fix a flicker towards white on the solid effect (the lock-light port, which shares pins with

@@ -1,0 +1,27 @@
+From 040ff88828fef431e69a48621cac8790d1825baa Mon Sep 17 00:00:00 2001
+From: OpenPeriph build <build@localhost>
+Date: Fri, 27 Nov 2026 18:22:56 +0000
+Subject: [PATCH] ciy-x77: USB strings say CIY X78
+
+SMK's default strings are the maintainer's address and "SMK Keyboard", which is
+what the desktop showed when the keyboard was plugged in.
+---
+ src/keyboards/ciy-x77/meson.build | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/keyboards/ciy-x77/meson.build b/src/keyboards/ciy-x77/meson.build
+index 02e0dbc..07e19c6 100644
+--- a/src/keyboards/ciy-x77/meson.build
++++ b/src/keyboards/ciy-x77/meson.build
+@@ -27,6 +27,8 @@ keyboards += {
+         'options' : {
+             'vendor_id' : '0x258a',
+             'product_id' : '0x0016',
++            'manufacturer' : 'CIY',
++            'product' : 'X78',
+             'nvm' : '24cxx',
+             'via' : '1',
+             # the stock bootloader offsets every page byte, and flashing tools carry that for this board
+-- 
+2.43.0
+
