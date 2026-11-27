@@ -5,6 +5,10 @@ version, and the section becomes the release notes on GitHub.
 
 ## Unreleased
 
+- Plugging in with OpenPeriph open no longer takes several seconds (most noticeable on
+  Windows, where the plug-in sound came late too): the firmware answers OpenPeriph straight away
+  while it is still starting up, instead of making it, and everything else on the USB control
+  pipe, wait.
 ## v0.2.4 (2026-11-27)
 
 - **Fixed the solid-colour flicker.** It was a compiler bug: SDCC 4.6 (what Arch, CachyOS and CI

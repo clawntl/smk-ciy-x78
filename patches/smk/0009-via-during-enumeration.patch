@@ -1,0 +1,57 @@
+From d0e5461e262ec8af7da30e34b826f6d076d80f5e Mon Sep 17 00:00:00 2001
+From: OpenPeriph build <build@localhost>
+Date: Fri, 27 Nov 2026 20:08:58 +0000
+Subject: [PATCH] VIA: answer during the enumeration wait
+
+usb_wait_for_enumeration() holds the main loop until the bus has been quiet for
+500 ms. An app that starts talking VIA as soon as the keyboard appears keeps
+SETUPs coming, and its GET_REPORTs wait for the main loop, so the control pipe
+stalled until the 4 s give-up, holding up the host's own remaining requests
+(on Windows, the rest of plugging in). VIA is now answered inside the wait, and
+the first VIA message ends it: an app can only talk VIA once the host is done.
+---
+ src/smk/usb.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/src/smk/usb.c b/src/smk/usb.c
+index 6420885..8bb6374 100644
+--- a/src/smk/usb.c
++++ b/src/smk/usb.c
+@@ -396,6 +396,8 @@ static __xdata uint8_t via_report[VIA_REPORT_SIZE + 1];
+ static uint8_t         via_rx_len;
+ static __bit           via_rx_pending; // a command is waiting for the main loop
+ static __bit           via_get_waiting; // the host asked for the answer before it was ready
++static __bit           via_seen;        // an app has spoken VIA: the host has finished enumerating
++static void            via_task(void);
+ static uint16_t        via_get_len;
+ #    ifdef ISP_ENABLE
+ static __bit via_jump_requested; // VIA's bootloader command: jump once the answer is collected
+@@ -499,6 +501,17 @@ void usb_wait_for_enumeration(void)
+             return; // no SETUP ever arrived: nothing is driving the bus
+         }
+ 
++#ifdef VIA_ENABLE
++        // An app talking VIA keeps SETUPs coming, so the bus never goes quiet, and its
++        // GET_REPORTs wait for the main loop, which this holds up: the control pipe (and on
++        // Windows the rest of plugging in) stalled behind them until the 4 s give-up. Answer
++        // them here, and take VIA as the sign the host has finished.
++        via_task();
++        if (via_seen) {
++            return;
++        }
++#endif
++
+         delay_ms(1);
+     }
+ }
+@@ -1322,6 +1335,7 @@ static void usb_hid_set_report_handler(struct usb_req_setup *req)
+ #ifdef VIA_ENABLE
+         // the report ID byte comes first; refuse a new command while the last is unanswered
+         if (report_id == REPORT_ID_VIA && req->wLength >= 2 && req->wLength <= VIA_REPORT_SIZE + 1 && !via_rx_pending) {
++            via_seen       = 1;
+             via_rx_len     = 0;
+             ep0_out_target = EP0_OUT_VIA;
+             ep0_out_len    = (uint8_t)req->wLength;
+-- 
+2.43.0
+
