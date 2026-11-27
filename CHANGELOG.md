@@ -5,6 +5,8 @@ version, and the section becomes the release notes on GitHub.
 
 ## Unreleased
 
+## v0.2.1 (2026-11-27)
+
 - First release, for the CIY X78 (UK ISO), built on SMK.
 - Every key, the media keys on Fn, the lock lights (Caps, Scroll and the Windows-key lock) and
   the backlight effects work as on CIY's firmware.
