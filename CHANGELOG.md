@@ -5,6 +5,8 @@ version, and the section becomes the release notes on GitHub.
 
 ## Unreleased
 
+## v0.2.2 (2026-11-27)
+
 - Should fix a flicker towards white on the solid effect (the lock-light port, which shares pins with
   the backlight's PWM, is now only written when a lock light changes).
 
