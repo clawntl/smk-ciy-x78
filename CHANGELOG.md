@@ -5,6 +5,9 @@ version, and the section becomes the release notes on GitHub.
 
 ## Unreleased
 
+- Should fix a flicker towards white on the solid effect (the lock-light port, which shares pins with
+  the backlight's PWM, is now only written when a lock light changes).
+
 ## v0.2.1 (2026-11-27)
 
 - First release, for the CIY X78 (UK ISO), built on SMK.

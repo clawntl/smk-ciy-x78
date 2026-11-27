@@ -1,0 +1,59 @@
+From fa8d2d52ffd1ad70c1809187ec5d4941b2526e27 Mon Sep 17 00:00:00 2001
+From: OpenPeriph build <build@localhost>
+Date: Fri, 27 Nov 2026 18:12:40 +0000
+Subject: [PATCH] ciy-x77: write P3 only when a lock light changes
+
+P3 carries the lock lights and four PCA outputs, and indicators_render wrote it
+on every pass of the main loop. A CIY X78 on a solid colour flickers towards
+white; the solid effect is where the loop runs fastest (the old solid white
+would have hidden it), so these writes are the likely cause. Write P3 only
+when its value changes.
+---
+ src/keyboards/ciy-x77/indicators.c | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/src/keyboards/ciy-x77/indicators.c b/src/keyboards/ciy-x77/indicators.c
+index 6a71c2e..b9140ac 100644
+--- a/src/keyboards/ciy-x77/indicators.c
++++ b/src/keyboards/ciy-x77/indicators.c
+@@ -32,6 +32,11 @@ static uint8_t led_phase;
+ static uint8_t regen_row;
+ static uint8_t regen_col;
+ 
++// what P3 was last set to. P3 shares four pins with PCA outputs, and a write to it disturbs
++// them for a moment; on the solid effect the main loop goes round fast enough for that to be
++// the likely cause of a flicker towards white, so P3 is only written when a lock light changes.
++static uint8_t p3_written;
++
+ // the nine compare channels, in the order the per-column table lists them: three rows of
+ // blue, green, red. Group 0 drives rows 0-2 and group 1 rows 3-5.
+ #define PCA_P3_PINS (uint8_t)(_P3_3 | _P3_4 | _P3_5 | _P3_7)
+@@ -74,7 +79,8 @@ void indicators_init(void)
+ {
+     sfr_page_0();
+     P3CR |= PCA_P3_PINS;
+-    P3 = KB_P3_IDLE;
++    P3         = KB_P3_IDLE;
++    p3_written = KB_P3_IDLE;
+     P4CR |= (uint8_t)(PCA_P4_PINS | LED_ENABLES);
+     kb_p4_shadow = KB_P4_IDLE;
+     P4           = kb_p4_shadow;
+@@ -365,8 +371,14 @@ void indicators_render(void)
+         low |= LED_SCROLL_P3_1;
+     }
+ 
++    const uint8_t p3 = (uint8_t)(KB_P3_IDLE & ~low);
++    if (p3 == p3_written) {
++        return;
++    }
++    p3_written = p3;
++
+     uint8_t saved_page = INSCON;
+     sfr_page_0();
+-    P3     = (uint8_t)(KB_P3_IDLE & ~low);
++    P3     = p3;
+     INSCON = saved_page;
+ }
+-- 
+2.43.0
+
