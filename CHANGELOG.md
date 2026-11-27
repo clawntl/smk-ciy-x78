@@ -5,6 +5,8 @@ version, and the section becomes the release notes on GitHub.
 
 ## Unreleased
 
+## v0.2.3 (2026-11-27)
+
 - The keyboard calls itself "CIY X78" over USB (it said "contact@carlossless.io SMK Keyboard",
   SMK's defaults).
 
