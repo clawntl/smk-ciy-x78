@@ -88,4 +88,4 @@ cp "$TREE/build/$TARGET" "$OUT/smk-ciy-x78-$LAYOUT.hex"
 say "done: out/smk-ciy-x78-$LAYOUT.hex"
 ( cd "$OUT" && sha256sum "smk-ciy-x78-$LAYOUT.hex" )
 echo "Flash it (see docs/flashing.md first):"
-echo "  sudo ~/.cargo/bin/sinowisp write -d $KEYBOARD out/smk-ciy-x78-$LAYOUT.hex"
+echo "  sudo ~/.cargo/bin/sinowisp write -d $KEYBOARD --force out/smk-ciy-x78-$LAYOUT.hex"

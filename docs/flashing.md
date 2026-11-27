@@ -56,8 +56,12 @@ Actions tab.)
 ## 4. Flash
 
 ```fish
-sudo ~/.cargo/bin/sinowisp write -d ciy-x77 out/smk-ciy-x78-iso.hex
+sudo ~/.cargo/bin/sinowisp write -d ciy-x77 --force out/smk-ciy-x78-iso.hex
 ```
+
+`--force` skips one question: SMK is smaller than the 60 KB firmware area, so sinowisp fills
+the rest with zeros (SMK's own flash target does the same). sinowisp then reads everything back
+and checks it before switching the firmware on.
 
 Unplug and replug the keyboard. Check every key (including `#` next to Enter and `\` next to
 Left Shift) and the lighting: Fn+F9 next effect, Fn+1…5 pick one, Fn+PgUp/PgDn brightness.
