@@ -66,6 +66,23 @@ and checks it before switching the firmware on.
 Unplug and replug the keyboard. Check every key (including `#` next to Enter and `\` next to
 Left Shift) and the lighting: Fn+F9 next effect, Fn+1…5 pick one, Fn+PgUp/PgDn brightness.
 
+## Updating
+
+Once SMK is on the keyboard, [OpenPeriph](https://github.com/clawntl/openperiph) offers new
+releases of this firmware on the keyboard's Device page. It switches the keyboard into update
+mode, checks the bootloader is the one above (MD5 `571ea8b3…`, and stops before erasing anything
+if it isn't), writes, reads back and checks, and only then lets the new firmware start. When it
+says so, unplug the keyboard and plug it back in: this bootloader doesn't restart the keyboard
+by itself. Your VIA keymap is kept (it's in the data flash, which updates don't touch), and so is
+the lighting.
+
+"More options → Flash a .hex file…" on the same page writes a build of your own, such as
+`out/smk-ciy-x78-iso.hex`. sinowisp, as in step 4, still works too.
+
+Releases are made from the Actions tab (Release → Run workflow): it raises `VERSION`, which VIA
+reports as the firmware version, and publishes `smk-ciy-x78-iso.hex` with the notes from
+[CHANGELOG.md](../CHANGELOG.md).
+
 ## Going back to CIY's firmware
 
 ```fish

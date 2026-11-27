@@ -14,8 +14,9 @@ the same way it does for the Cooler Master SK620 with
 | --- | --- |
 | Builds SMK's X77 UK ISO firmware | ✅ (CI, with Arch's SDCC 4.6) |
 | Tried on an X78 | ✅ all keys and lighting; lock lights fixed in patch 0003 |
-| VIA protocol | ✅ keymap (4 layers) and lighting, 0.2.0 ([docs/via.md](docs/via.md)); waiting to be tried on an X78 |
-| OpenPeriph support | ✅ next OpenPeriph release (shows as "CIY X78 (SMK)") |
+| VIA protocol | ✅ keymap (4 layers) and lighting, 0.2.0 ([docs/via.md](docs/via.md)) |
+| OpenPeriph support | ✅ OpenPeriph 0.6.0 (shows as "CIY X78 (SMK)") |
+| Updates from OpenPeriph | ✅ from the first GitHub release on; waiting to be tried |
 | Macros, tap-hold keys | not yet |
 
 ## Hardware
