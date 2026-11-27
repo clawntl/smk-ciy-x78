@@ -5,6 +5,8 @@ version, and the section becomes the release notes on GitHub.
 
 ## Unreleased
 
+## v0.2.5 (2026-11-27)
+
 - Plugging in with OpenPeriph open no longer takes several seconds (most noticeable on
   Windows, where the plug-in sound came late too): the firmware answers OpenPeriph straight away
   while it is still starting up, instead of making it, and everything else on the USB control
