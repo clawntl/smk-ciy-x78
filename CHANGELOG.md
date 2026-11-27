@@ -5,6 +5,11 @@ version, and the section becomes the release notes on GitHub.
 
 ## Unreleased
 
+- **Fixed the solid-colour flicker.** It was a compiler bug: SDCC 4.6 (what Arch, CachyOS and CI
+  build with) stored the blue part of the solid colour to the wrong memory, so the LEDs briefly
+  got leftover values and the colour seemed to swap channels. The code now avoids that pattern.
+  (The P3 change in 0.2.2 wasn't the cause, but it stays: it's still the right thing to do.)
+
 ## v0.2.3 (2026-11-27)
 
 - The keyboard calls itself "CIY X78" over USB (it said "contact@carlossless.io SMK Keyboard",

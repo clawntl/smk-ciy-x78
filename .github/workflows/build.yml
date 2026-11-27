@@ -33,6 +33,8 @@ jobs:
           submodules: true
       - name: Build
         run: ./build.sh
+      - name: Check for SDCC 4.6's generic pointer miscompile
+        run: python3 tools/check_generic_pointers.py
       - name: VIA tests (host compiler)
         run: tests/via/run.sh
       - uses: actions/upload-artifact@v4

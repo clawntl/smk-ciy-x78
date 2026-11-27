@@ -12,6 +12,7 @@ github.com/karstx/smk). They are ordinary `git format-patch` files.
 | 0005-ciy-x77-via | Turns VIA on for the X77/X78: backlight values on VIA's custom channel, board keycodes moved to `QK_KB`, and a colour (hue and saturation) for the solid effect. |
 | 0006-p3-only-on-change | Writes P3 (lock lights, which share the port with four backlight PWM outputs) only when a lock light changes, not on every pass of the main loop: the likely cause of a flicker towards white on the solid effect. |
 | 0007-usb-strings | USB manufacturer and product strings "CIY" and "X78", in place of SMK's defaults (the maintainer's e-mail address and "SMK Keyboard"). |
+| 0008-sdcc46-led-pointer | Works around an SDCC 4.6.0 miscompile in the X77 LED code: the solid effect's blue value was stored through a generic pointer whose memory-type byte the compiler overwrote, so it went to the wrong memory and the LEDs showed stack leftovers (the solid-colour flicker). The colour now goes through an xdata pointer. |
 
 To move to a newer SMK: update the submodule (`git -C smk fetch origin && git -C smk checkout <commit>`),
 run `./build.sh`, and if a patch no longer applies, fix it in `.build/smk` and regenerate it

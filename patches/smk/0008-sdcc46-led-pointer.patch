@@ -1,0 +1,52 @@
+From a28fe2ee0456457527afe9bf0ba87778cd946e00 Mon Sep 17 00:00:00 2001
+From: OpenPeriph build <build@localhost>
+Date: Fri, 27 Nov 2026 19:27:41 +0000
+Subject: [PATCH] ciy-x77: LED colours through an xdata pointer (SDCC 4.6
+ miscompile)
+
+SDCC 4.6.0 compiled the solid effect's third store through the generic 'out'
+pointer wrongly: the register holding the pointer's memory type was reused for
+the high address byte, so __gptrput wrote blue to xdata near 0x0000 and the
+frame buffer got whatever was on the stack in rgb[2]. On a CIY X78 that showed
+as a flicker on solid colours, the channels seemingly swapping. SDCC 4.5 built
+the same code correctly.
+
+effect_rgb now takes an xdata pointer to a static buffer, so no generic pointer
+store is left in this file.
+---
+ src/keyboards/ciy-x77/indicators.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/keyboards/ciy-x77/indicators.c b/src/keyboards/ciy-x77/indicators.c
+index 74cc396..19fe319 100644
+--- a/src/keyboards/ciy-x77/indicators.c
++++ b/src/keyboards/ciy-x77/indicators.c
+@@ -229,7 +229,11 @@ static void solid_colour(void)
+ // as led_effect_rgb, but with the board's colour offset folded into the wheel index so the
+ // colour keys shift the whole animation round the wheel. FX_SOLID takes its colour from the
+ // same setting, white unless a saturation has been set.
+-static bool effect_rgb(uint8_t row, uint8_t col, uint8_t bright, uint8_t out[3])
++// `out` is an xdata pointer, not a generic one: SDCC 4.6.0 miscompiled the solid path's third
++// store through a generic pointer here (the pointer's memory-type byte was overwritten with its
++// high address byte, so blue went to xdata near 0x0000 and the LED got whatever was left on the
++// stack). That was the solid-colour flicker; 4.5 built it correctly.
++static bool effect_rgb(uint8_t row, uint8_t col, uint8_t bright, __xdata uint8_t *out)
+ {
+     const led_effect_t fx = (led_effect_t)user_settings.led_effect;
+ 
+@@ -254,9 +258,11 @@ static bool effect_rgb(uint8_t row, uint8_t col, uint8_t bright, uint8_t out[3])
+ // Re-evaluating the effect is by far the most expensive thing here, so it runs from the
+ // main loop rather than the subframe interrupt: at a 0.25 ms subframe it does not fit in
+ // the interrupt, and overrunning it starves USB until the device stops enumerating.
++static __xdata uint8_t regen_rgb[3];
++
+ static void led_regen_one(void)
+ {
+-    uint8_t rgb[3];
++    __xdata uint8_t *rgb = regen_rgb;
+     if (effect_rgb(regen_row, regen_col, led_brightness_scale[user_settings.led_brightness], rgb)) {
+         led_fb[regen_col][regen_row][0] = rgb[2]; // blue
+         led_fb[regen_col][regen_row][1] = rgb[1]; // green
+-- 
+2.43.0
+
