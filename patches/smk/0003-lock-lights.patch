@@ -1,0 +1,98 @@
+From b9ee5562f2e957e68929d9407a4645f483f0169c Mon Sep 17 00:00:00 2001
+From: OpenPeriph build <build@localhost>
+Date: Fri, 27 Nov 2026 15:16:08 +0000
+Subject: [PATCH] ciy-x77: Caps and Scroll lights the right way round; third
+ light shows the Gui lock
+
+On a CIY X78, Caps Lock lit the S light and Scroll Lock the C light: Caps is P3.2 and Scroll
+P3.1. The board's lights are marked C, S and W, and has no Num Lock light: P3.0 is the
+Windows-key lock (Fn+Win), so show kb_gui_locked there instead of Num Lock.
+---
+ src/keyboards/ciy-x77/indicators.c |  8 ++++----
+ src/keyboards/ciy-x77/kb.c         |  6 +++---
+ src/keyboards/ciy-x77/kbdef.h      | 15 ++++++++++-----
+ 3 files changed, 17 insertions(+), 12 deletions(-)
+
+diff --git a/src/keyboards/ciy-x77/indicators.c b/src/keyboards/ciy-x77/indicators.c
+index a9cd281..42ea0a9 100644
+--- a/src/keyboards/ciy-x77/indicators.c
++++ b/src/keyboards/ciy-x77/indicators.c
+@@ -311,14 +311,14 @@ void indicators_render(void)
+     uint8_t state = keyboard_state.led_state;
+     uint8_t low   = 0;
+ 
+-    if (state & USB_LED_NUM_LOCK) {
+-        low |= LED_NUM_P3_0;
++    if (kb_gui_locked) {
++        low |= LED_GUI_P3_0;
+     }
+     if (state & USB_LED_CAPS_LOCK) {
+-        low |= LED_CAPS_P3_1;
++        low |= LED_CAPS_P3_2;
+     }
+     if (state & USB_LED_SCROLL_LOCK) {
+-        low |= LED_SCROLL_P3_2;
++        low |= LED_SCROLL_P3_1;
+     }
+ 
+     uint8_t saved_page = INSCON;
+diff --git a/src/keyboards/ciy-x77/kb.c b/src/keyboards/ciy-x77/kb.c
+index 81ef228..ad44546 100644
+--- a/src/keyboards/ciy-x77/kb.c
++++ b/src/keyboards/ciy-x77/kb.c
+@@ -12,14 +12,14 @@ extern void indicators_step_speed(bool up);
+ extern void indicators_step_color(bool forward);
+ extern void indicators_factory_reset();
+ 
+-static __bit gui_locked;
++__bit kb_gui_locked;
+ 
+ bool kb_process_record(uint16_t keycode, bool key_pressed)
+ {
+     switch (keycode) {
+         case GUI_LOCK:
+             if (key_pressed) {
+-                gui_locked = !gui_locked;
++                kb_gui_locked = !kb_gui_locked;
+             }
+             return false;
+         case FX_NEXT:
+@@ -64,7 +64,7 @@ bool kb_process_record(uint16_t keycode, bool key_pressed)
+     }
+ 
+     // press only: a release still has to clear a Gui held from before the toggle
+-    if (gui_locked && key_pressed && (keycode == KC_LGUI || keycode == KC_RGUI || keycode == KC_APP)) {
++    if (kb_gui_locked && key_pressed && (keycode == KC_LGUI || keycode == KC_RGUI || keycode == KC_APP)) {
+         return false;
+     }
+ 
+diff --git a/src/keyboards/ciy-x77/kbdef.h b/src/keyboards/ciy-x77/kbdef.h
+index 3d81ea4..e605afe 100644
+--- a/src/keyboards/ciy-x77/kbdef.h
++++ b/src/keyboards/ciy-x77/kbdef.h
+@@ -60,12 +60,17 @@ extern uint8_t kb_p4_shadow;
+ #define USB_DM_P2_6 _P2_6
+ #define USB_DP_P2_7 _P2_7
+ 
+-// indicator pin bits, driven outputs
+-#define LED_NUM_P3_0    _P3_0
+-#define LED_CAPS_P3_1   _P3_1
+-#define LED_SCROLL_P3_2 _P3_2
++// indicator pin bits, driven outputs. The board's three lights are marked C, S and W (Caps
++// Lock, Scroll Lock and the Windows-key lock). Checked on a CIY X78: Caps is P3.2 and Scroll
++// P3.1; P3.0 shows the Gui lock (Fn+Win), as CIY's firmware does.
++#define LED_GUI_P3_0    _P3_0
++#define LED_SCROLL_P3_1 _P3_1
++#define LED_CAPS_P3_2   _P3_2
+ 
+-#define KB_LOCK_LED_MASK (uint8_t)(LED_NUM_P3_0 | LED_CAPS_P3_1 | LED_SCROLL_P3_2)
++#define KB_LOCK_LED_MASK (uint8_t)(LED_GUI_P3_0 | LED_SCROLL_P3_1 | LED_CAPS_P3_2)
++
++// Gui lock (Fn+Win), kept by kb.c and shown on its light
++extern __bit kb_gui_locked;
+ 
+ // P3 mixes the lock LEDs with four PCA outputs, so it gets the same shadow treatment as P4:
+ // lock LEDs off (they sink), PCA latches low, P3.6 high.
+-- 
+2.43.0
+

@@ -13,7 +13,7 @@ the same way it does for the Cooler Master SK620 with
 | | |
 | --- | --- |
 | Builds SMK's X77 UK ISO firmware | ✅ (CI, with Arch's SDCC 4.6) |
-| Tried on an X78 | not yet |
+| Tried on an X78 | ✅ all keys and lighting; lock lights fixed in patch 0003 |
 | VIA protocol | not started |
 | OpenPeriph support | not started |
 
