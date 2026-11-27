@@ -1,0 +1,984 @@
+From 965f5a5d1f029cd8f44e5c6633c0139f9ae0a19b Mon Sep 17 00:00:00 2001
+From: OpenPeriph build <build@localhost>
+Date: Fri, 27 Nov 2026 15:33:10 +0000
+Subject: [PATCH 1/2] VIA: keymap editing over a feature report, kept in the
+ data flash
+
+SMK has no spare endpoint for QMK's raw HID interface, so a board that sets the
+'via' option gets VIA (protocol 12) as feature report 8 on its second interface
+(usage page FF60, usage 61): the host writes a 32-byte message with SET_REPORT and
+reads the answer with GET_REPORT. The command is answered in the main loop; a
+GET_REPORT that arrives first is left NAKing until the answer is ready.
+
+- EP0 takes multi-packet OUT data stages for the VIA report.
+- The keymap lives in xdata (4 layers) and in the part's 2 KB data flash, one
+  sector per layer from 0x400, written a second after the last change. A board's
+  built-in keymap is the default. Writes are refused if the data window reads the
+  same as code flash.
+- Keycodes with modifiers (QK_MODS, e.g. LCTL(KC_C)) are sent.
+- VIA's bootloader command jumps to the ISP bootloader 100 ms after the answer.
+- Boards answer their own values through via_custom_value_command().
+---
+ meson.build                         |   8 ++
+ meson.options                       |   6 +
+ src/main.c                          |  10 ++
+ src/smk/dynamic_keymap.c            | 213 ++++++++++++++++++++++++++++
+ src/smk/dynamic_keymap.h            |  31 ++++
+ src/smk/layout.h                    |   8 ++
+ src/smk/matrix.c                    |  30 +++-
+ src/smk/meson.build                 |   6 +
+ src/smk/report.h                    |   4 +
+ src/smk/usb.c                       | 193 +++++++++++++++++++++++++
+ src/smk/usb.h                       |   9 ++
+ src/smk/via.c                       | 113 +++++++++++++++
+ src/smk/via.h                       |  54 +++++++
+ src/user/meson.build                |   1 +
+ src/user/via_custom_value_command.c |   6 +
+ 15 files changed, 690 insertions(+), 2 deletions(-)
+ create mode 100644 src/smk/dynamic_keymap.c
+ create mode 100644 src/smk/dynamic_keymap.h
+ create mode 100644 src/smk/via.c
+ create mode 100644 src/smk/via.h
+ create mode 100644 src/user/via_custom_value_command.c
+
+diff --git a/meson.build b/meson.build
+index 9e4a32c..d9cbf1a 100644
+--- a/meson.build
++++ b/meson.build
+@@ -351,6 +351,14 @@ foreach keyboard, board : keyboards
+             cc_args += mod['args']
+         endif
+ 
++        if options.get('via', '0') == '1'
++            src_main += src_via
++            cc_args += [
++                '-DVIA_ENABLE=1',
++                '-DVIA_FIRMWARE_VERSION=@0@'.format(get_option('via_firmware_version')),
++            ]
++        endif
++
+         nvm = options.get('nvm', '')
+         if nvm != ''
+             if not nvm_modules.has_key(nvm)
+diff --git a/meson.options b/meson.options
+index fde54f6..c4428bf 100644
+--- a/meson.options
++++ b/meson.options
+@@ -63,3 +63,9 @@ option(
+     value : '/dev/ttyUSB0',
+     description : 'Serial port of the sinodude-serial programmer, used by the *_full_flash targets that write the stitched bootloader-plus-application image over ICP. Ignored for sinolink. On macOS this is a /dev/cu.usbserial-* path.',
+ )
++option(
++    'via_firmware_version',
++    type : 'string',
++    value : '0',
++    description : 'The firmware version VIA reports (its id_firmware_version value), as a C integer such as 0x000100, for boards built with VIA.',
++)
+diff --git a/src/main.c b/src/main.c
+index 620b005..fe5831f 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -17,6 +17,9 @@
+ #include "tick.h"
+ #include "sleep.h"
+ #include "diag.h"
++#ifdef VIA_ENABLE
++#    include "dynamic_keymap.h"
++#endif
+ #ifdef DEBUG_SINK_UART
+ #    include "uart.h"
+ #endif
+@@ -83,6 +86,10 @@ void main(void)
+     settings_dump();
+ #endif
+ 
++#ifdef VIA_ENABLE
++    dynamic_keymap_init();
++#endif
++
+     usb_wait_for_enumeration();
+     indicators_start();
+ 
+@@ -103,6 +110,9 @@ void main(void)
+ 
+         usb_task();
+         settings_task();
++#ifdef VIA_ENABLE
++        dynamic_keymap_task();
++#endif
+         sleep_task();
+ 
+ #if DEBUG == 1
+diff --git a/src/smk/dynamic_keymap.c b/src/smk/dynamic_keymap.c
+new file mode 100644
+index 0000000..e8d5eee
+--- /dev/null
++++ b/src/smk/dynamic_keymap.c
+@@ -0,0 +1,213 @@
++#include "dynamic_keymap.h"
++#include "layout.h"
++#include "keycodes.h"
++#include "flash.h"
++#include "usb.h"
++#include <stdint.h>
++
++_Static_assert(DYNAMIC_KEYMAP_LAYER_BYTES + 5u <= 256u, "a layer must fit one flash sector with its header");
++_Static_assert(DYNAMIC_KEYMAP_LAYER_COUNT <= 8u, "the layers' sectors must fit the 2 KB data block");
++
++// the upper half of the 2 KB data block, clear of the first sector, which SMK's `flash` nvm
++// module would use for settings
++#define STORE_BASE   0x0400u
++#define SECTOR_SIZE  256u
++#define STORE_MAGIC0 0x56u // 'V'
++#define STORE_MAGIC1 0x4Bu // 'K'
++#define STORE_FORMAT 1u
++#define STORE_HDR    4u
++
++// a layer is written once the keymap has been left alone this long
++#define SAVE_DELAY_MS 1000u
++
++static __xdata uint8_t keymap[DYNAMIC_KEYMAP_BYTES];
++
++static uint8_t  dirty_layers;
++static uint16_t dirty_at;
++// cleared if the data block can't be told apart from code flash, or doesn't keep what's
++// written to it; the keymap then lives in RAM until the next power cycle.
++static bool store_ok;
++
++static __xdata uint8_t frame[STORE_HDR];
++static __xdata uint8_t code_bytes[16];
++
++static uint16_t sector_of(uint8_t layer)
++{
++    return (uint16_t)(STORE_BASE + (uint16_t)layer * SECTOR_SIZE);
++}
++
++static __xdata uint8_t *layer_at(uint8_t layer)
++{
++    return &keymap[(uint16_t)layer * DYNAMIC_KEYMAP_LAYER_BYTES];
++}
++
++static uint8_t checksum(uint8_t layer)
++{
++    const __xdata uint8_t *p   = layer_at(layer);
++    uint8_t                sum = (uint8_t)(STORE_MAGIC0 + STORE_MAGIC1 + layer + STORE_FORMAT);
++    for (uint16_t i = 0; i < DYNAMIC_KEYMAP_LAYER_BYTES; i++) {
++        sum += p[i];
++    }
++    return (uint8_t)~sum;
++}
++
++static void header_for(uint8_t layer)
++{
++    frame[0] = STORE_MAGIC0;
++    frame[1] = STORE_MAGIC1;
++    frame[2] = layer;
++    frame[3] = STORE_FORMAT;
++}
++
++// the data window shows the data block only when FLASHCON.FAC switches it in. If what it
++// shows matches code flash byte for byte, the switch isn't happening, and an erase would land
++// in the firmware itself.
++static bool data_window_works(void)
++{
++    flash_read_into(FLASH_CODE, STORE_BASE, code_bytes, sizeof(code_bytes));
++    return !flash_matches(FLASH_DATA, STORE_BASE, code_bytes, sizeof(code_bytes));
++}
++
++static void load_default(uint8_t layer)
++{
++    __xdata uint8_t *p = layer_at(layer);
++    for (uint8_t row = 0; row < MATRIX_ROWS; row++) {
++        for (uint8_t col = 0; col < MATRIX_COLS; col++) {
++            uint16_t keycode = (layer < keymap_layer_count) ? keymaps[layer][row][col] : KC_TRANSPARENT;
++            *p++             = (uint8_t)(keycode >> 8);
++            *p++             = (uint8_t)(keycode & 0xFF);
++        }
++    }
++}
++
++static bool load_stored(uint8_t layer)
++{
++    const uint16_t addr = sector_of(layer);
++
++    header_for(layer);
++    if (!flash_matches(FLASH_DATA, addr, frame, STORE_HDR)) {
++        return false;
++    }
++    flash_read_into(FLASH_DATA, (uint16_t)(addr + STORE_HDR), layer_at(layer), DYNAMIC_KEYMAP_LAYER_BYTES);
++    flash_read_into(FLASH_DATA, (uint16_t)(addr + STORE_HDR + DYNAMIC_KEYMAP_LAYER_BYTES), frame, 1);
++    return frame[0] == checksum(layer);
++}
++
++static bool stored_matches(uint8_t layer)
++{
++    const uint16_t addr = sector_of(layer);
++
++    header_for(layer);
++    if (!flash_matches(FLASH_DATA, addr, frame, STORE_HDR)) {
++        return false;
++    }
++    if (!flash_matches(FLASH_DATA, (uint16_t)(addr + STORE_HDR), layer_at(layer), DYNAMIC_KEYMAP_LAYER_BYTES)) {
++        return false;
++    }
++    frame[0] = checksum(layer);
++    return flash_matches(FLASH_DATA, (uint16_t)(addr + STORE_HDR + DYNAMIC_KEYMAP_LAYER_BYTES), frame, 1);
++}
++
++static void save_layer(uint8_t layer)
++{
++    if (!store_ok || stored_matches(layer)) {
++        return;
++    }
++
++    const uint16_t addr = sector_of(layer);
++
++    flash_erase(FLASH_DATA, addr);
++
++    header_for(layer);
++    flash_program_from(FLASH_DATA, addr, frame, STORE_HDR);
++    flash_program_from(FLASH_DATA, (uint16_t)(addr + STORE_HDR), layer_at(layer), DYNAMIC_KEYMAP_LAYER_BYTES);
++    frame[0] = checksum(layer);
++    flash_program_from(FLASH_DATA, (uint16_t)(addr + STORE_HDR + DYNAMIC_KEYMAP_LAYER_BYTES), frame, 1);
++
++    if (!stored_matches(layer)) {
++        store_ok = false; // it didn't keep it: stop wearing at it
++    }
++}
++
++void dynamic_keymap_init(void)
++{
++    store_ok     = data_window_works();
++    dirty_layers = 0;
++
++    for (uint8_t layer = 0; layer < DYNAMIC_KEYMAP_LAYER_COUNT; layer++) {
++        if (!store_ok || !load_stored(layer)) {
++            load_default(layer);
++        }
++    }
++}
++
++uint16_t dynamic_keymap_get_keycode(uint8_t layer, uint8_t row, uint8_t col)
++{
++    if (layer >= DYNAMIC_KEYMAP_LAYER_COUNT || row >= MATRIX_ROWS || col >= MATRIX_COLS) {
++        return KC_NO;
++    }
++    const __xdata uint8_t *p = &keymap[((uint16_t)layer * MATRIX_ROWS + row) * (MATRIX_COLS * 2) + col * 2];
++    return (uint16_t)((uint16_t)p[0] << 8 | p[1]);
++}
++
++static void mark_dirty(uint8_t layer)
++{
++    dirty_layers |= (uint8_t)(1u << layer);
++    dirty_at = (uint16_t)usb_uptime_ms();
++}
++
++void dynamic_keymap_set_keycode(uint8_t layer, uint8_t row, uint8_t col, uint16_t keycode)
++{
++    if (layer >= DYNAMIC_KEYMAP_LAYER_COUNT || row >= MATRIX_ROWS || col >= MATRIX_COLS) {
++        return;
++    }
++    __xdata uint8_t *p = &keymap[((uint16_t)layer * MATRIX_ROWS + row) * (MATRIX_COLS * 2) + col * 2];
++    p[0]               = (uint8_t)(keycode >> 8);
++    p[1]               = (uint8_t)(keycode & 0xFF);
++    mark_dirty(layer);
++}
++
++void dynamic_keymap_reset(void)
++{
++    for (uint8_t layer = 0; layer < DYNAMIC_KEYMAP_LAYER_COUNT; layer++) {
++        load_default(layer);
++        mark_dirty(layer);
++    }
++}
++
++void dynamic_keymap_get_buffer(uint16_t offset, uint8_t size, __xdata uint8_t *data)
++{
++    for (uint8_t i = 0; i < size; i++, offset++) {
++        data[i] = (offset < DYNAMIC_KEYMAP_BYTES) ? keymap[offset] : 0;
++    }
++}
++
++void dynamic_keymap_set_buffer(uint16_t offset, uint8_t size, const __xdata uint8_t *data)
++{
++    for (uint8_t i = 0; i < size; i++, offset++) {
++        if (offset < DYNAMIC_KEYMAP_BYTES) {
++            keymap[offset] = data[i];
++            mark_dirty((uint8_t)(offset / DYNAMIC_KEYMAP_LAYER_BYTES));
++        }
++    }
++}
++
++void dynamic_keymap_task(void)
++{
++    if (!dirty_layers) {
++        return;
++    }
++    // the bus clock stops while suspended; save straight away then, the host may cut power
++    if (!usb_suspended && (uint16_t)((uint16_t)usb_uptime_ms() - dirty_at) < SAVE_DELAY_MS) {
++        return;
++    }
++    // one layer per pass keeps the main loop's stall short
++    for (uint8_t layer = 0; layer < DYNAMIC_KEYMAP_LAYER_COUNT; layer++) {
++        const uint8_t bit = (uint8_t)(1u << layer);
++        if (dirty_layers & bit) {
++            dirty_layers &= (uint8_t)~bit;
++            save_layer(layer);
++            return;
++        }
++    }
++}
+diff --git a/src/smk/dynamic_keymap.h b/src/smk/dynamic_keymap.h
+new file mode 100644
+index 0000000..46efb65
+--- /dev/null
++++ b/src/smk/dynamic_keymap.h
+@@ -0,0 +1,31 @@
++#pragma once
++
++// The keymap VIA edits: every layer in xdata, kept in the part's on-chip data flash (the
++// "EEPROM-like" block, one 256-byte sector per layer) and loaded at power-on. A layer with
++// nothing valid stored starts from the layout's built-in keymap.
++
++#include "kbdef.h"
++#include <stdbool.h>
++#include <stdint.h>
++
++#ifndef DYNAMIC_KEYMAP_LAYER_COUNT
++#    define DYNAMIC_KEYMAP_LAYER_COUNT 4
++#endif
++
++#define DYNAMIC_KEYMAP_LAYER_BYTES (MATRIX_ROWS * MATRIX_COLS * 2)
++#define DYNAMIC_KEYMAP_BYTES       (DYNAMIC_KEYMAP_LAYER_COUNT * DYNAMIC_KEYMAP_LAYER_BYTES)
++
++// layers the layout's built-in keymap defines; the layout sets it next to `keymaps`
++extern const uint8_t keymap_layer_count;
++
++void     dynamic_keymap_init(void);
++uint16_t dynamic_keymap_get_keycode(uint8_t layer, uint8_t row, uint8_t col);
++void     dynamic_keymap_set_keycode(uint8_t layer, uint8_t row, uint8_t col, uint16_t keycode);
++void     dynamic_keymap_reset(void);
++
++// the whole keymap as VIA sees it: layer by layer, row by row, big-endian keycodes
++void dynamic_keymap_get_buffer(uint16_t offset, uint8_t size, __xdata uint8_t *data);
++void dynamic_keymap_set_buffer(uint16_t offset, uint8_t size, const __xdata uint8_t *data);
++
++// writes changed layers to flash once the edits have stopped for a moment
++void dynamic_keymap_task(void);
+diff --git a/src/smk/layout.h b/src/smk/layout.h
+index 8198965..e4b2ccb 100644
+--- a/src/smk/layout.h
++++ b/src/smk/layout.h
+@@ -5,4 +5,12 @@
+ 
+ extern const uint16_t keymaps[][MATRIX_ROWS][MATRIX_COLS];
+ 
++// the keycode at a position: from the keymap VIA edits when there is one, else the built-in one
++#ifdef VIA_ENABLE
++#    include "dynamic_keymap.h"
++#    define keymap_keycode_at(layer, row, col) dynamic_keymap_get_keycode((layer), (row), (col))
++#else
++#    define keymap_keycode_at(layer, row, col) (keymaps[(layer)][(row)][(col)])
++#endif
++
+ void set_default_layer(uint8_t layer);
+diff --git a/src/smk/matrix.c b/src/smk/matrix.c
+index 0044791..e2305a0 100644
+--- a/src/smk/matrix.c
++++ b/src/smk/matrix.c
+@@ -47,12 +47,38 @@ static uint16_t resolve_keycode(uint16_t base, uint8_t row, uint8_t col)
+         return base;
+     }
+ 
+-    const uint16_t overlay = keymaps[action_layer][row][col];
++    const uint16_t overlay = keymap_keycode_at(action_layer, row, col);
+     return (overlay == KC_TRANSPARENT) ? base : overlay;
+ }
+ 
++// QMK's modifier bits (Ctrl, Shift, Alt, Gui, then "right hand") as the report's mods byte
++static uint8_t qk_mods_to_report(uint8_t mods)
++{
++    uint8_t bits = (uint8_t)(mods & 0x0F);
++    return (mods & 0x10) ? (uint8_t)(bits << 4) : bits;
++}
++
+ static void send_keycode(uint16_t qcode, bool pressed)
+ {
++    // a key with modifiers held, such as LCTL(KC_C)
++    if (IS_QK_MODS(qcode)) {
++        const uint8_t mods = qk_mods_to_report((uint8_t)QK_MODS_GET_MODS(qcode));
++        const uint8_t key  = (uint8_t)QK_MODS_GET_BASIC_KEYCODE(qcode);
++        if (pressed) {
++            add_mods(mods);
++            if (IS_BASIC_KEYCODE(key)) {
++                add_key(key);
++            }
++        } else {
++            if (IS_BASIC_KEYCODE(key)) {
++                del_key(key);
++            }
++            del_mods(mods);
++        }
++        send_keyboard_report();
++        return;
++    }
++
+     if (IS_MODIFIER_KEYCODE(qcode)) {
+         if (pressed) {
+             add_mods(MOD_BIT((uint8_t)(qcode & 0xFF)));
+@@ -86,7 +112,7 @@ static void send_keycode(uint16_t qcode, bool pressed)
+ 
+ static void process_key_state(uint8_t row, uint8_t col, bool pressed)
+ {
+-    const uint16_t base = keymaps[default_layer][row][col];
++    const uint16_t base = keymap_keycode_at(default_layer, row, col);
+ 
+     if (IS_QK_MOMENTARY(base)) {
+         if (pressed) {
+diff --git a/src/smk/meson.build b/src/smk/meson.build
+index 02272b5..07ea6a2 100644
+--- a/src/smk/meson.build
++++ b/src/smk/meson.build
+@@ -13,3 +13,9 @@ src_smk += files(
+     'sleep.c',
+     'tick.c',
+ )
++
++# VIA support, for boards that set the `via` option
++src_via = files(
++    'via.c',
++    'dynamic_keymap.c',
++)
+diff --git a/src/smk/report.h b/src/smk/report.h
+index 7763e60..55e2673 100644
+--- a/src/smk/report.h
++++ b/src/smk/report.h
+@@ -14,12 +14,16 @@
+ 
+ #define CONSOLE_REPORT_SIZE 32
+ 
++// VIA messages: 32 bytes each way, as QMK's raw HID, carried in one numbered feature report
++#define VIA_REPORT_SIZE 32
++
+ enum report_id {
+     REPORT_ID_SYSTEM   = 1,
+     REPORT_ID_CONSUMER = 2,
+     REPORT_ID_ISP      = 5,
+     REPORT_ID_NKRO     = 6,
+     REPORT_ID_CONSOLE  = 7,
++    REPORT_ID_VIA      = 8,
+ };
+ 
+ /*
+diff --git a/src/smk/usb.c b/src/smk/usb.c
+index 8dee9fb..6420885 100644
+--- a/src/smk/usb.c
++++ b/src/smk/usb.c
+@@ -11,6 +11,9 @@
+ #include "console.h"
+ #include "keyboard.h"
+ #include "delay.h"
++#ifdef VIA_ENABLE
++#    include "via.h"
++#endif
+ #include <stdint.h>
+ #include <string.h>
+ 
+@@ -57,6 +60,7 @@ typedef enum {
+     EP0_OUT_LED,
+     EP0_OUT_ISP,
+     EP0_OUT_CONSOLE,
++    EP0_OUT_VIA,
+ } ep0_out_target_t;
+ 
+ const uint8_t hid_report_desc_keyboard[] = {
+@@ -166,6 +170,22 @@ const uint8_t hid_report_desc_extra[] = {
+     HID_RI_END_COLLECTION(0),
+ #endif // DEBUG
+ 
++#ifdef VIA_ENABLE
++    // VIA's usage page and usage, as QMK's raw HID; the messages go both ways as one feature
++    // report, since this interface has no OUT endpoint and EP2 IN is shared with the keys.
++    HID_RI_USAGE_PAGE(16, 0xff60),        // Vendor (VIA)
++    HID_RI_USAGE(8, 0x61),                // Raw HID
++    HID_RI_COLLECTION(8, 0x01),           // Application
++        HID_RI_REPORT_ID(8, REPORT_ID_VIA),
++        HID_RI_USAGE(8, 0x62),
++        HID_RI_LOGICAL_MINIMUM(8, 0x00),
++        HID_RI_LOGICAL_MAXIMUM(16, 0x00ff),
++        HID_RI_REPORT_SIZE(8, 0x08),
++        HID_RI_REPORT_COUNT(8, VIA_REPORT_SIZE),
++        HID_RI_FEATURE(8, HID_IOF_DATA | HID_IOF_VARIABLE | HID_IOF_ABSOLUTE),
++    HID_RI_END_COLLECTION(0),
++#endif // VIA_ENABLE
++
+ #ifdef NKRO_ENABLE
+     HID_RI_USAGE_PAGE(8, 0x01),           // Generic Desktop
+     HID_RI_USAGE(8, 0x06),                // Keyboard
+@@ -344,6 +364,7 @@ static void usb_get_interface_handler(struct usb_req_setup *req);
+ static void usb_set_interface_handler(struct usb_req_setup *req);
+ static void usb_get_descriptor_handler(struct usb_req_setup *req);
+ static void usb_hid_set_report_handler(struct usb_req_setup *req);
++static void usb_hid_get_report_handler(struct usb_req_setup *req);
+ 
+ /**
+  * 0.5KB of general purpose scratch RAM.
+@@ -365,6 +386,24 @@ static __bit ep0_isp_pending;
+ #endif
+ uint8_t idle_time;
+ 
++// milliseconds of bus time, counted off the host's start-of-frame packets
++static volatile uint32_t usb_frames;
++
++#ifdef VIA_ENABLE
++// one VIA message: the report ID, then 32 bytes. A command lands here from SET_REPORT, the
++// main loop answers it in place, and GET_REPORT hands the answer back.
++static __xdata uint8_t via_report[VIA_REPORT_SIZE + 1];
++static uint8_t         via_rx_len;
++static __bit           via_rx_pending; // a command is waiting for the main loop
++static __bit           via_get_waiting; // the host asked for the answer before it was ready
++static uint16_t        via_get_len;
++#    ifdef ISP_ENABLE
++static __bit via_jump_requested; // VIA's bootloader command: jump once the answer is collected
++static __bit via_jump_armed;
++static uint16_t via_jump_at;
++#    endif
++#endif
++
+ static ep0_stage_t      ep0_stage;
+ static ep0_out_target_t ep0_out_target;
+ static uint8_t          ep0_out_len;
+@@ -393,6 +432,9 @@ static void usb_reset_state(void)
+     idle_time            = 0;
+ #ifdef ISP_ENABLE
+     ep0_isp_pending = 0;
++#endif
++#ifdef VIA_ENABLE
++    via_get_waiting = 0;
+ #endif
+     ep0_address_pending = 0;
+     ep0_stage           = EP0_STAGE_IDLE;
+@@ -461,9 +503,72 @@ void usb_wait_for_enumeration(void)
+     }
+ }
+ 
++uint32_t usb_uptime_ms(void)
++{
++    uint32_t t;
++    __critical
++    {
++        t = usb_frames;
++    }
++    return t;
++}
++
++#ifdef VIA_ENABLE
++#    ifdef ISP_ENABLE
++void usb_via_request_jump(void)
++{
++    via_jump_requested = 1;
++}
++#    endif
++
++// answers the VIA command waiting in via_report, and hands the answer over if the host is
++// already waiting for it. Runs in the main loop, where a command may write flash.
++static void via_task(void)
++{
++    if (via_rx_pending) {
++        // a short write leaves the rest of the message as zeros, as QMK sees it
++        for (uint8_t i = via_rx_len; i < sizeof(via_report); i++) {
++            via_report[i] = 0;
++        }
++        via_process(&via_report[1]);
++
++        __critical
++        {
++            via_rx_pending = 0;
++            if (via_get_waiting) {
++                via_get_waiting = 0;
++#    ifdef sfr_page_1
++                uint8_t saved_page = INSCON;
++                sfr_page_1();
++#    endif
++                ep0_send(via_report, sizeof(via_report), via_get_len);
++#    ifdef sfr_page_1
++                INSCON = saved_page;
++#    endif
++            }
++        }
++    }
++
++#    ifdef ISP_ENABLE
++    // the host reads the answer straight after the command; give it time, then go
++    if (via_jump_requested && !via_rx_pending) {
++        if (!via_jump_armed) {
++            via_jump_armed = 1;
++            via_jump_at    = (uint16_t)usb_uptime_ms() + 100u;
++        } else if ((int16_t)((uint16_t)usb_uptime_ms() - via_jump_at) >= 0) {
++            usb_isp_requested = 1;
++        }
++    }
++#    endif
++}
++#endif
++
+ // not from the ISR: the bootloader never RETIs and reboots by jumping, so an in-service latch outlives it and kills USB.
+ void usb_task(void)
+ {
++#ifdef VIA_ENABLE
++    via_task();
++#endif
+ #ifdef ISP_ENABLE
+     if (usb_isp_requested) {
+         isp_jump();
+@@ -516,6 +621,7 @@ void usb_irq_dispatch(void)
+ 
+     if (if1 & _SOFIF) {
+         USBIF1 &= ~_SOFIF;
++        usb_frames++;
+         if (enum_quiet_ticks) {
+             enum_quiet_ticks--;
+         }
+@@ -577,6 +683,9 @@ static void usb_setup_irq(void)
+ #ifdef ISP_ENABLE
+     ep0_isp_pending = 0;
+ #endif
++#ifdef VIA_ENABLE
++    via_get_waiting = 0; // a new request ends any GET_REPORT still waiting for its answer
++#endif
+ 
+     get_ep0_out_buffer((uint8_t *)&req);
+ 
+@@ -595,8 +704,45 @@ static void usb_setup_irq(void)
+     }
+ }
+ 
++#ifdef VIA_ENABLE
++// a VIA message spans several 8-byte packets; the buffer is copied out before the endpoint is
++// rearmed, or the next packet could land on top of it.
++static void via_out_packet(void)
++{
++    uint8_t cnt = GET_EP0_OUT_CNT();
++
++    if (via_rx_len + cnt > ep0_out_len) {
++        ep0_stall();
++        return;
++    }
++
++    for (uint8_t i = 0; i < cnt; i++) {
++        via_report[via_rx_len + i] = EP0_OUT_BUF[i];
++    }
++    via_rx_len += cnt;
++
++    if (via_rx_len == ep0_out_len) {
++        if (via_report[0] == REPORT_ID_VIA) {
++            via_rx_pending = 1;
++        }
++        ep0_ack();
++    } else if (cnt < EP0_BUF_SIZE) {
++        ep0_stall(); // the host ended the data stage early
++    } else {
++        SET_EP0_OUT_RDY;
++    }
++}
++#endif
++
+ static void usb_ep0_out_irq(void)
+ {
++#ifdef VIA_ENABLE
++    if (ep0_stage == EP0_STAGE_DATA_OUT && ep0_out_target == EP0_OUT_VIA) {
++        via_out_packet();
++        return;
++    }
++#endif
++
+     SET_EP0_OUT_RDY;
+ 
+     if (ep0_stage == EP0_STAGE_DATA_OUT) {
+@@ -826,6 +972,13 @@ static void usb_hid_request(struct usb_req_setup *req)
+             }
+             break;
+ 
++        case USB_HID_REQ_GET_REPORT:
++            if (in) {
++                usb_hid_get_report_handler(req);
++                return;
++            }
++            break;
++
+         case USB_HID_REQ_SET_IDLE:
+             if (!in) {
+                 // TODO: finish implementaiton to use the set idle time
+@@ -1165,8 +1318,48 @@ static void usb_hid_set_report_handler(struct usb_req_setup *req)
+             ep0_receive(EP0_OUT_CONSOLE, req->wLength);
+             return;
+         }
++#endif
++#ifdef VIA_ENABLE
++        // the report ID byte comes first; refuse a new command while the last is unanswered
++        if (report_id == REPORT_ID_VIA && req->wLength >= 2 && req->wLength <= VIA_REPORT_SIZE + 1 && !via_rx_pending) {
++            via_rx_len     = 0;
++            ep0_out_target = EP0_OUT_VIA;
++            ep0_out_len    = (uint8_t)req->wLength;
++            ep0_stage      = EP0_STAGE_DATA_OUT;
++            SET_EP0_OUT_RDY;
++            return;
++        }
+ #endif
+     }
+ 
+     ep0_stall();
+ }
++
++static void usb_hid_get_report_handler(struct usb_req_setup *req)
++{
++    uint8_t report_type = req->wValue >> 8;
++    uint8_t report_id   = req->wValue & 0xff;
++    uint8_t iface       = req->wIndex & 0xff;
++
++    (void)report_type;
++    (void)report_id;
++    (void)iface;
++
++#ifdef VIA_ENABLE
++    if (report_type == REPORT_TYPE_FEATURE && iface == 1 && report_id == REPORT_ID_VIA && req->wLength) {
++        if (via_rx_pending) {
++            // the data stage is left unarmed, so the host's IN tokens are NAKed until the
++            // main loop has the answer and sends it
++            via_get_len     = req->wLength;
++            via_get_waiting = 1;
++            SET_EP0_OUT_RDY;
++            return;
++        }
++        via_report[0] = REPORT_ID_VIA;
++        ep0_send(via_report, sizeof(via_report), req->wLength);
++        return;
++    }
++#endif
++
++    ep0_stall();
++}
+diff --git a/src/smk/usb.h b/src/smk/usb.h
+index b3db845..8c41a20 100644
+--- a/src/smk/usb.h
++++ b/src/smk/usb.h
+@@ -30,6 +30,15 @@ void usb_irq_dispatch(void);
+ 
+ extern __bit usb_suspended;
+ 
++// milliseconds the bus has been running, from the host's start-of-frame packets; stands still
++// while unplugged or suspended
++uint32_t usb_uptime_ms(void);
++
++#if defined(VIA_ENABLE) && defined(ISP_ENABLE)
++// restarts into the ISP bootloader once VIA's answer has been collected
++void usb_via_request_jump(void);
++#endif
++
+ #if DEBUG == 1
+ bool usb_console_ready(void);
+ void usb_console_send(const __xdata uint8_t *data, uint8_t len);
+diff --git a/src/smk/via.c b/src/smk/via.c
+new file mode 100644
+index 0000000..0a0ab64
+--- /dev/null
++++ b/src/smk/via.c
+@@ -0,0 +1,113 @@
++#include "via.h"
++#include "dynamic_keymap.h"
++#include "usb.h"
++#include <stdint.h>
++
++// largest block of keymap one message carries: 32 bytes less the four-byte header
++#define VIA_CHUNK 28u
++
++static uint32_t layout_options;
++
++static void put_u32(__xdata uint8_t *dst, uint32_t v)
++{
++    dst[0] = (uint8_t)(v >> 24);
++    dst[1] = (uint8_t)(v >> 16);
++    dst[2] = (uint8_t)(v >> 8);
++    dst[3] = (uint8_t)v;
++}
++
++void via_process(__xdata uint8_t *data)
++{
++    switch (data[0]) {
++        case id_get_protocol_version:
++            data[1] = (uint8_t)(VIA_PROTOCOL_VERSION >> 8);
++            data[2] = (uint8_t)(VIA_PROTOCOL_VERSION & 0xFF);
++            break;
++
++        case id_get_keyboard_value:
++            switch (data[1]) {
++                case id_uptime:
++                    put_u32(&data[2], usb_uptime_ms());
++                    break;
++                case id_layout_options:
++                    put_u32(&data[2], layout_options);
++                    break;
++                case id_firmware_version:
++                    put_u32(&data[2], (uint32_t)VIA_FIRMWARE_VERSION);
++                    break;
++                default:
++                    data[0] = id_unhandled;
++                    break;
++            }
++            break;
++
++        case id_set_keyboard_value:
++            if (data[1] == id_layout_options) {
++                // there are no layout options on these boards; remembered for the session only
++                layout_options = ((uint32_t)data[2] << 24) | ((uint32_t)data[3] << 16) | ((uint16_t)data[4] << 8) | data[5];
++            } else {
++                data[0] = id_unhandled;
++            }
++            break;
++
++        case id_dynamic_keymap_get_keycode: {
++            uint16_t keycode = dynamic_keymap_get_keycode(data[1], data[2], data[3]);
++            data[4]          = (uint8_t)(keycode >> 8);
++            data[5]          = (uint8_t)(keycode & 0xFF);
++            break;
++        }
++
++        case id_dynamic_keymap_set_keycode:
++            dynamic_keymap_set_keycode(data[1], data[2], data[3], (uint16_t)((uint16_t)data[4] << 8 | data[5]));
++            break;
++
++        case id_dynamic_keymap_reset:
++        case id_eeprom_reset:
++            dynamic_keymap_reset();
++            break;
++
++        case id_custom_set_value:
++        case id_custom_get_value:
++        case id_custom_save:
++            via_custom_value_command(data);
++            break;
++
++        case id_bootloader_jump:
++#ifdef ISP_ENABLE
++            usb_via_request_jump();
++#else
++            data[0] = id_unhandled;
++#endif
++            break;
++
++        // no macros: SMK has nothing to play them back with yet
++        case id_dynamic_keymap_macro_get_count:
++            data[1] = 0;
++            break;
++
++        case id_dynamic_keymap_macro_get_buffer_size:
++            data[1] = 0;
++            data[2] = 0;
++            break;
++
++        case id_dynamic_keymap_get_layer_count:
++            data[1] = DYNAMIC_KEYMAP_LAYER_COUNT;
++            break;
++
++        case id_dynamic_keymap_get_buffer:
++        case id_dynamic_keymap_set_buffer: {
++            uint16_t offset = (uint16_t)((uint16_t)data[1] << 8 | data[2]);
++            uint8_t  size   = data[3] <= VIA_CHUNK ? data[3] : VIA_CHUNK;
++            if (data[0] == id_dynamic_keymap_get_buffer) {
++                dynamic_keymap_get_buffer(offset, size, &data[4]);
++            } else {
++                dynamic_keymap_set_buffer(offset, size, &data[4]);
++            }
++            break;
++        }
++
++        default:
++            data[0] = id_unhandled;
++            break;
++    }
++}
+diff --git a/src/smk/via.h b/src/smk/via.h
+new file mode 100644
+index 0000000..9b63e0a
+--- /dev/null
++++ b/src/smk/via.h
+@@ -0,0 +1,54 @@
++#pragma once
++
++// VIA: the protocol QMK keyboards use to have their keymap and lighting changed from an app
++// while plugged in (https://www.caniusevia.com). Protocol version 12, as QMK's quantum/via.c.
++
++#include <stdint.h>
++
++#define VIA_PROTOCOL_VERSION 0x000C
++
++#ifndef VIA_FIRMWARE_VERSION
++#    define VIA_FIRMWARE_VERSION 0
++#endif
++
++enum via_command_id {
++    id_get_protocol_version             = 0x01,
++    id_get_keyboard_value               = 0x02,
++    id_set_keyboard_value               = 0x03,
++    id_dynamic_keymap_get_keycode       = 0x04,
++    id_dynamic_keymap_set_keycode       = 0x05,
++    id_dynamic_keymap_reset             = 0x06,
++    id_custom_set_value                 = 0x07,
++    id_custom_get_value                 = 0x08,
++    id_custom_save                      = 0x09,
++    id_eeprom_reset                     = 0x0A,
++    id_bootloader_jump                  = 0x0B,
++    id_dynamic_keymap_macro_get_count   = 0x0C,
++    id_dynamic_keymap_macro_get_buffer_size = 0x0D,
++    id_dynamic_keymap_macro_get_buffer  = 0x0E,
++    id_dynamic_keymap_macro_set_buffer  = 0x0F,
++    id_dynamic_keymap_macro_reset       = 0x10,
++    id_dynamic_keymap_get_layer_count   = 0x11,
++    id_dynamic_keymap_get_buffer        = 0x12,
++    id_dynamic_keymap_set_buffer        = 0x13,
++    id_unhandled                        = 0xFF,
++};
++
++enum via_keyboard_value_id {
++    id_uptime              = 0x01,
++    id_layout_options      = 0x02,
++    id_switch_matrix_state = 0x03,
++    id_firmware_version    = 0x04,
++};
++
++enum via_channel_id {
++    id_custom_channel = 0,
++};
++
++// answers one 32-byte message in place; runs in the main loop
++void via_process(__xdata uint8_t *data);
++
++// the keyboard's own values (VIA's custom_set/get_value and custom_save). data[0] is the
++// command, data[1] the channel, data[2] the value id and the value follows. A keyboard without
++// any leaves the default in src/user, which answers id_unhandled.
++void via_custom_value_command(__xdata uint8_t *data);
+diff --git a/src/user/meson.build b/src/user/meson.build
+index 0d4bd77..18b9f90 100644
+--- a/src/user/meson.build
++++ b/src/user/meson.build
+@@ -28,4 +28,5 @@ src_user += files(
+     'user_led_axis_y.c',
+     'settings_save_pre.c',
+     'settings_save_post.c',
++    'via_custom_value_command.c',
+ )
+diff --git a/src/user/via_custom_value_command.c b/src/user/via_custom_value_command.c
+new file mode 100644
+index 0000000..bb1cde4
+--- /dev/null
++++ b/src/user/via_custom_value_command.c
+@@ -0,0 +1,6 @@
++#include "via.h"
++
++void via_custom_value_command(__xdata uint8_t *data)
++{
++    data[0] = id_unhandled;
++}
+-- 
+2.43.0
+

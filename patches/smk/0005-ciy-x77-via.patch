@@ -1,0 +1,272 @@
+From 34471c5cfff4dcb6b7071bfe043cc09f47a85a10 Mon Sep 17 00:00:00 2001
+From: OpenPeriph build <build@localhost>
+Date: Fri, 27 Nov 2026 15:33:10 +0000
+Subject: [PATCH 2/2] ciy-x77: VIA keymap and lighting; solid effect takes a
+ colour
+
+- 'via' option on, with the backlight on VIA's custom channel: effect (1),
+  brightness (2), speed (3) and colour (4, VIA's hue and saturation).
+- The board keycodes (FX_NEXT and on) start at QK_KB, where VIA definitions put
+  their customKeycodes.
+- The solid effect uses the colour setting, washed by a new saturation setting;
+  saturation 0, the default, is the white it always was.
+---
+ src/keyboards/ciy-x77/indicators.c            |  48 ++++++++-
+ src/keyboards/ciy-x77/kbdef.h                 |   4 +-
+ .../ciy-x77/layouts/default/layout.c          |   2 +
+ src/keyboards/ciy-x77/layouts/iso/layout.c    |   2 +
+ src/keyboards/ciy-x77/meson.build             |   2 +
+ src/keyboards/ciy-x77/via_kb.c                | 100 ++++++++++++++++++
+ src/smk/settings.h                            |   1 +
+ 7 files changed, 156 insertions(+), 3 deletions(-)
+ create mode 100644 src/keyboards/ciy-x77/via_kb.c
+
+diff --git a/src/keyboards/ciy-x77/indicators.c b/src/keyboards/ciy-x77/indicators.c
+index 42ea0a9..6a71c2e 100644
+--- a/src/keyboards/ciy-x77/indicators.c
++++ b/src/keyboards/ciy-x77/indicators.c
+@@ -177,11 +177,52 @@ void indicators_factory_reset(void)
+     user_settings.led_brightness = LED_BRIGHTNESS_LEVELS - 1;
+     user_settings.led_speed      = 2;
+     user_settings.led_color      = 0;
++    user_settings.led_sat        = 0;
+     settings_save();
+ }
+ 
++// FX_SOLID's colour at full brightness: the wheel colour at led_color, stretched so its
++// brightest channel is full, then washed towards white as led_sat falls. Saturation 0 is the
++// plain white the effect always had. Worked out again only when the setting changes.
++static uint8_t solid_rgb[3];
++static uint8_t solid_for_color;
++static uint8_t solid_for_sat;
++static __bit   solid_valid;
++
++static void solid_colour(void)
++{
++    if (solid_valid && solid_for_color == user_settings.led_color && solid_for_sat == user_settings.led_sat) {
++        return;
++    }
++    solid_for_color = user_settings.led_color;
++    solid_for_sat   = user_settings.led_sat;
++    solid_valid     = 1;
++
++    if (solid_for_sat == 0) {
++        solid_rgb[0] = solid_rgb[1] = solid_rgb[2] = 255;
++        return;
++    }
++
++    led_color_wheel(solid_for_color, solid_rgb);
++
++    uint8_t max = solid_rgb[0];
++    if (solid_rgb[1] > max) {
++        max = solid_rgb[1];
++    }
++    if (solid_rgb[2] > max) {
++        max = solid_rgb[2];
++    }
++
++    for (uint8_t i = 0; i < 3; i++) {
++        uint8_t c = (uint8_t)(((uint16_t)solid_rgb[i] * 255u) / max);
++        // less saturation pulls each channel up towards full
++        solid_rgb[i] = (uint8_t)(255u - (((uint16_t)(255u - c) * solid_for_sat) / 255u));
++    }
++}
++
+ // as led_effect_rgb, but with the board's colour offset folded into the wheel index so the
+-// colour keys shift the whole animation round the wheel. FX_SOLID stays white.
++// colour keys shift the whole animation round the wheel. FX_SOLID takes its colour from the
++// same setting, white unless a saturation has been set.
+ static bool effect_rgb(uint8_t row, uint8_t col, uint8_t bright, uint8_t out[3])
+ {
+     const led_effect_t fx = (led_effect_t)user_settings.led_effect;
+@@ -190,7 +231,10 @@ static bool effect_rgb(uint8_t row, uint8_t col, uint8_t bright, uint8_t out[3])
+         return false;
+     }
+     if (fx == FX_SOLID) {
+-        out[0] = out[1] = out[2] = bright;
++        solid_colour();
++        out[0] = (uint8_t)(((uint16_t)solid_rgb[0] * bright) >> 8);
++        out[1] = (uint8_t)(((uint16_t)solid_rgb[1] * bright) >> 8);
++        out[2] = (uint8_t)(((uint16_t)solid_rgb[2] * bright) >> 8);
+         return true;
+     }
+ 
+diff --git a/src/keyboards/ciy-x77/kbdef.h b/src/keyboards/ciy-x77/kbdef.h
+index e605afe..6229194 100644
+--- a/src/keyboards/ciy-x77/kbdef.h
++++ b/src/keyboards/ciy-x77/kbdef.h
+@@ -129,8 +129,10 @@ extern __bit kb_gui_locked;
+         INSCON = wp_page;                \
+     } while (0)
+ 
++// in QMK's keyboard range (QK_KB_0 up), where VIA looks for a definition's customKeycodes, in
++// this order
+ enum custom_keycodes {
+-    FX_NEXT = SAFE_RANGE,
++    FX_NEXT = QK_KB,
+     GUI_LOCK, // drops Gui and App presses
+     BRI_UP,
+     BRI_DN,
+diff --git a/src/keyboards/ciy-x77/layouts/default/layout.c b/src/keyboards/ciy-x77/layouts/default/layout.c
+index b906d38..7ef02c6 100644
+--- a/src/keyboards/ciy-x77/layouts/default/layout.c
++++ b/src/keyboards/ciy-x77/layouts/default/layout.c
+@@ -82,4 +82,6 @@ const uint16_t keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
+     )
+ };
+ 
++const uint8_t keymap_layer_count = sizeof(keymaps) / sizeof(keymaps[0]);
++
+ // clang-format on
+diff --git a/src/keyboards/ciy-x77/layouts/iso/layout.c b/src/keyboards/ciy-x77/layouts/iso/layout.c
+index 39f595a..4634343 100644
+--- a/src/keyboards/ciy-x77/layouts/iso/layout.c
++++ b/src/keyboards/ciy-x77/layouts/iso/layout.c
+@@ -80,4 +80,6 @@ const uint16_t keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
+     )
+ };
+ 
++const uint8_t keymap_layer_count = sizeof(keymaps) / sizeof(keymaps[0]);
++
+ // clang-format on
+diff --git a/src/keyboards/ciy-x77/meson.build b/src/keyboards/ciy-x77/meson.build
+index 37da300..02e0dbc 100644
+--- a/src/keyboards/ciy-x77/meson.build
++++ b/src/keyboards/ciy-x77/meson.build
+@@ -11,6 +11,7 @@ keyboards += {
+             'user_init.c',
+             'user_sleep.c',
+             'kb.c',
++            'via_kb.c',
+         ),
+         'boot_src' : files('user_matrix.c', 'user_init.c'),
+         'layouts' : {
+@@ -27,6 +28,7 @@ keyboards += {
+             'vendor_id' : '0x258a',
+             'product_id' : '0x0016',
+             'nvm' : '24cxx',
++            'via' : '1',
+             # the stock bootloader offsets every page byte, and flashing tools carry that for this board
+             'boot_stock_scramble' : '1',
+             'led_rows' : '6',
+diff --git a/src/keyboards/ciy-x77/via_kb.c b/src/keyboards/ciy-x77/via_kb.c
+new file mode 100644
+index 0000000..c67dc98
+--- /dev/null
++++ b/src/keyboards/ciy-x77/via_kb.c
+@@ -0,0 +1,100 @@
++#include "via.h"
++#include "settings.h"
++#include "led_effect.h"
++#include "kbdef.h"
++#include <stdint.h>
++
++// The backlight over VIA, on its custom channel. The definition's lighting menu uses these ids.
++enum via_x77_value_id {
++    id_x77_effect     = 1, // 0 radial, 1 horizontal wave, 2 vertical wave, 3 solid, 4 off
++    id_x77_brightness = 2, // 0..LED_BRIGHTNESS_LEVELS-1
++    id_x77_speed      = 3, // 0..3
++    id_x77_colour     = 4, // hue, saturation (VIA's colour control)
++};
++
++#define X77_SPEED_LEVELS 4u
++
++// The colour wheel runs red, blue, green; VIA's hue runs red, green, blue. Both start at red
++// and take 256 steps, so one is the other mirrored.
++static uint8_t wheel_to_hue(uint8_t wheel)
++{
++    return (uint8_t)(0u - wheel);
++}
++
++static void get_value(__xdata uint8_t *data)
++{
++    __xdata uint8_t *value = &data[3];
++
++    switch (data[2]) {
++        case id_x77_effect:
++            value[0] = user_settings.led_effect;
++            break;
++        case id_x77_brightness:
++            value[0] = user_settings.led_brightness;
++            break;
++        case id_x77_speed:
++            value[0] = user_settings.led_speed;
++            break;
++        case id_x77_colour:
++            value[0] = wheel_to_hue(user_settings.led_color);
++            value[1] = user_settings.led_sat;
++            break;
++        default:
++            data[0] = id_unhandled;
++            break;
++    }
++}
++
++// changes take effect straight away; VIA's save stores them
++static void set_value(__xdata uint8_t *data)
++{
++    const __xdata uint8_t *value = &data[3];
++
++    switch (data[2]) {
++        case id_x77_effect:
++            if (value[0] <= FX_OFF) {
++                user_settings.led_effect = value[0];
++            }
++            break;
++        case id_x77_brightness:
++            if (value[0] < LED_BRIGHTNESS_LEVELS) {
++                user_settings.led_brightness = value[0];
++            }
++            break;
++        case id_x77_speed:
++            if (value[0] < X77_SPEED_LEVELS) {
++                user_settings.led_speed = value[0];
++            }
++            break;
++        case id_x77_colour:
++            user_settings.led_color = wheel_to_hue(value[0]); // the mirror is its own inverse
++            user_settings.led_sat   = value[1];
++            break;
++        default:
++            data[0] = id_unhandled;
++            break;
++    }
++}
++
++void via_custom_value_command(__xdata uint8_t *data)
++{
++    if (data[1] != id_custom_channel) {
++        data[0] = id_unhandled;
++        return;
++    }
++
++    switch (data[0]) {
++        case id_custom_get_value:
++            get_value(data);
++            break;
++        case id_custom_set_value:
++            set_value(data);
++            break;
++        case id_custom_save:
++            settings_mark_dirty();
++            break;
++        default:
++            data[0] = id_unhandled;
++            break;
++    }
++}
+diff --git a/src/smk/settings.h b/src/smk/settings.h
+index 03c70d1..8768935 100644
+--- a/src/smk/settings.h
++++ b/src/smk/settings.h
+@@ -13,6 +13,7 @@ typedef struct {
+     uint8_t ul_speed;
+     uint8_t battery_indicator_on;
+     uint8_t rf_link;
++    uint8_t led_sat; // saturation of a solid colour; 0 is white
+ } user_settings_t;
+ 
+ extern user_settings_t user_settings;
+-- 
+2.43.0
+

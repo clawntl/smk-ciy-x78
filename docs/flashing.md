@@ -74,6 +74,10 @@ sudo ~/.cargo/bin/sinowisp write -d ciy-x77 ciy-x78-stock-full.hex
 
 This writes the firmware part only; the bootloader is never touched over USB.
 
+From 0.2.0, SMK keeps your VIA keymap in the upper half of the chip's 2 KB data flash, which a
+firmware write doesn't clear. CIY's firmware keeps its settings in the 24C02 EEPROM as far as we
+know, but if its lighting or keys act oddly after going back, use the reset in CIY's app.
+
 SMK lets sinowisp switch it into update mode, just like CIY's firmware does. If a build ever
 doesn't start (no keyboard at all), CIY's bootloader has **no key combination** to get into
 update mode, so the way back is the Arduino Nano below.

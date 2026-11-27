@@ -79,6 +79,10 @@ if [ ! -f "$TREE/build/build.ninja" ]; then
     say "configuring (meson)"
     meson setup "$TREE/build" "$TREE" >/dev/null
 fi
+# VIA reports the version in VERSION (1.2.3 -> 0x010203), so apps can tell builds apart
+VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+IFS=. read -r V_MAJ V_MIN V_PAT <<< "$VERSION"
+meson configure "$TREE/build" -Dvia_firmware_version="$(printf '0x%02x%02x%02x' "$V_MAJ" "$V_MIN" "${V_PAT:-0}")" >/dev/null
 TARGET="${KEYBOARD}_${LAYOUT}_smk.hex"
 say "building $TARGET with $(sdcc --version | head -n1 | sed 's/.* \([0-9]\+\.[0-9]\+\.[0-9]\+\).*/SDCC \1/')"
 meson compile -C "$TREE/build" "$TARGET"
