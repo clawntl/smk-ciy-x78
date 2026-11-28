@@ -14,6 +14,7 @@ github.com/karstx/smk). They are ordinary `git format-patch` files.
 | 0007-usb-strings | USB manufacturer and product strings "CIY" and "X78", in place of SMK's defaults (the maintainer's e-mail address and "SMK Keyboard"). |
 | 0008-sdcc46-led-pointer | Works around an SDCC 4.6.0 miscompile in the X77 LED code: the solid effect's blue value was stored through a generic pointer whose memory-type byte the compiler overwrote, so it went to the wrong memory and the LEDs showed stack leftovers (the solid-colour flicker). The colour now goes through an xdata pointer. |
 | 0009-via-during-enumeration | Answers VIA while SMK waits for USB enumeration to go quiet, and ends that wait on the first VIA message. An app talking to the keyboard as soon as it appeared kept the wait going and its requests waiting, which held up plugging in (most noticeably on Windows) for up to 4 seconds. |
+| 0010-lights-off-when-suspended | Turns the backlight and lock lights off while the USB bus is suspended (the PC is shut down or asleep but still powering the port), and back on when the host wakes the bus. Adds `usb_bus_idle`, set by the suspend interrupt whether or not the keyboard was configured. |
 
 To move to a newer SMK: update the submodule (`git -C smk fetch origin && git -C smk checkout <commit>`),
 run `./build.sh`, and if a patch no longer applies, fix it in `.build/smk` and regenerate it

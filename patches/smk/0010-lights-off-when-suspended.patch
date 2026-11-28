@@ -1,0 +1,105 @@
+From 91d2730ffb18dbe768cb535db7c80f6acdc23cf7 Mon Sep 17 00:00:00 2001
+From: OpenPeriph build <build@localhost>
+Date: Sat, 28 Nov 2026 14:39:40 +0000
+Subject: [PATCH] ciy-x77: lights off while the USB bus is suspended
+
+A PC that's shut down (or asleep) often keeps powering its USB ports, and the
+backlight and lock lights stayed on. The USB suspend interrupt (no bus activity
+for 3 ms) now sets usb_bus_idle, whether or not the keyboard was configured (a
+host shutting down may reset it first); any SOF, resume or bus reset clears it.
+While it's set the X77/X78 drives no LEDs.
+---
+ src/keyboards/ciy-x77/indicators.c | 9 +++++++--
+ src/smk/usb.c                      | 5 +++++
+ src/smk/usb.h                      | 3 +++
+ 3 files changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/src/keyboards/ciy-x77/indicators.c b/src/keyboards/ciy-x77/indicators.c
+index 19fe319..2e6817c 100644
+--- a/src/keyboards/ciy-x77/indicators.c
++++ b/src/keyboards/ciy-x77/indicators.c
+@@ -5,6 +5,7 @@
+ #include "keyboard.h"
+ #include "led_effect.h"
+ #include "pca.h"
++#include "usb.h"
+ 
+ #define LED_ROWS MATRIX_ROWS
+ #define LED_COLS MATRIX_COLS
+@@ -322,7 +323,8 @@ bool indicators_update_step(keyboard_state_t *keyboard, uint8_t current_step)
+     (void)current_step;
+     (void)keyboard;
+ 
+-    if (user_settings.led_effect >= FX_OFF) {
++    // dark while the host sleeps or is shut down: its port may keep powering the keyboard
++    if (user_settings.led_effect >= FX_OFF || usb_bus_idle) {
+         return false;
+     }
+ 
+@@ -367,7 +369,10 @@ void indicators_render(void)
+     uint8_t state = keyboard_state.led_state;
+     uint8_t low   = 0;
+ 
+-    if (kb_gui_locked) {
++    // the lock lights go dark with the backlight while the host sleeps or is shut down
++    if (usb_bus_idle) {
++        state = 0;
++    } else if (kb_gui_locked) {
+         low |= LED_GUI_P3_0;
+     }
+     if (state & USB_LED_CAPS_LOCK) {
+diff --git a/src/smk/usb.c b/src/smk/usb.c
+index 8bb6374..b698d3f 100644
+--- a/src/smk/usb.c
++++ b/src/smk/usb.c
+@@ -380,6 +380,7 @@ uint8_t            interface1_protocol;
+ // Host-controlled remote-wakeup enable, per SET/CLEAR_FEATURE.
+ static __bit usb_remote_wakeup;
+ __bit        usb_suspended;
++__bit        usb_bus_idle;
+ #ifdef ISP_ENABLE
+ static __bit usb_isp_requested;
+ static __bit ep0_isp_pending;
+@@ -617,6 +618,7 @@ void usb_irq_dispatch(void)
+ 
+     if (if1 & (_USBRSTIF | _PUPIF)) {
+         USBIF1 &= ~(_USBRSTIF | _PUPIF);
++        usb_bus_idle = 0;
+ 
+         USBCON |= _SWRST;
+         _nop_();
+@@ -639,14 +641,17 @@ void usb_irq_dispatch(void)
+             enum_quiet_ticks--;
+         }
+         usb_suspended = 0; // a SOF means the host is driving the bus again
++        usb_bus_idle  = 0;
+     }
+ 
+     if (if1 & _RESMIF) {
+         USBIF1 &= ~_RESMIF;
++        usb_bus_idle = 0;
+     }
+ 
+     if (if1 & _SUSPIF) {
+         USBIF1 &= ~_SUSPIF;
++        usb_bus_idle = 1; // configured or not: a host that's shut down may have reset us first
+         if (usb_device_state == USB_DEVICE_STATE_CONFIGURED) {
+             usb_suspended = 1;
+         }
+diff --git a/src/smk/usb.h b/src/smk/usb.h
+index 8c41a20..c1a478c 100644
+--- a/src/smk/usb.h
++++ b/src/smk/usb.h
+@@ -29,6 +29,9 @@ void usb_task(void);
+ void usb_irq_dispatch(void);
+ 
+ extern __bit usb_suspended;
++// the bus has gone quiet (USB suspend): the host is asleep or shut down, or there's no host
++// (a charger). Unlike usb_suspended, set whether or not the keyboard was configured.
++extern __bit usb_bus_idle;
+ 
+ // milliseconds the bus has been running, from the host's start-of-frame packets; stands still
+ // while unplugged or suspended
+-- 
+2.43.0
+

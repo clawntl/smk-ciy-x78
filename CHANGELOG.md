@@ -5,6 +5,9 @@ version, and the section becomes the release notes on GitHub.
 
 ## Unreleased
 
+- The lights go off when the PC shuts down or sleeps (many PCs keep powering their USB ports,
+  so they stayed on), and come back when it wakes.
+
 ## v0.2.5 (2026-11-27)
 
 - Plugging in with OpenPeriph open no longer takes several seconds (most noticeable on
