@@ -5,6 +5,8 @@ version, and the section becomes the release notes on GitHub.
 
 ## Unreleased
 
+## v0.2.6 (2026-11-28)
+
 - The lights go off when the PC shuts down or sleeps (many PCs keep powering their USB ports,
   so they stayed on), and come back when it wakes.
 
